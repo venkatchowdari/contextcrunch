@@ -1,0 +1,93 @@
+services:
+
+  # ── Redis (broker + result backend) ─────────────────────────────────────────
+  redis:
+    image: redis:7-alpine
+    container_name: contextcrunch-redis
+    ports:
+      - "6379:6379"
+    volumes:
+      - redis_data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 5
+
+  # ── FastAPI backend ──────────────────────────────────────────────────────────
+  api:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    container_name: contextcrunch-api
+    ports:
+      - "8000:8000"
+    environment:
+      REDIS_URL: redis://redis:6379/0
+      CELERY_BROKER_URL: redis://redis:6379/0
+      CELERY_RESULT_BACKEND: redis://redis:6379/1
+      UPLOAD_DIR: /tmp/contextcrunch/uploads
+      OUTPUT_DIR: /tmp/contextcrunch/outputs
+      DEBUG: "true"
+    volumes:
+      - ./backend:/code
+      - upload_data:/tmp/contextcrunch
+    depends_on:
+      redis:
+        condition: service_healthy
+    command: uvicorn app.main:app --host 0.0.0.0 --port 8000 --reload
+
+  # ── Celery worker ────────────────────────────────────────────────────────────
+  worker:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    container_name: contextcrunch-worker
+    environment:
+      REDIS_URL: redis://redis:6379/0
+      CELERY_BROKER_URL: redis://redis:6379/0
+      CELERY_RESULT_BACKEND: redis://redis:6379/1
+      UPLOAD_DIR: /tmp/contextcrunch/uploads
+    volumes:
+      - ./backend:/code
+      - upload_data:/tmp/contextcrunch
+    depends_on:
+      redis:
+        condition: service_healthy
+    command: celery -A app.services.celery_worker worker --loglevel=info --concurrency=2
+
+  # ── Flower (Celery monitoring) ────────────────────────────────────────────────
+  flower:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    container_name: contextcrunch-flower
+    ports:
+      - "5555:5555"
+    environment:
+      CELERY_BROKER_URL: redis://redis:6379/0
+    depends_on:
+      - redis
+      - worker
+    command: celery -A app.services.celery_worker flower --port=5555
+
+  # ── Next.js frontend ─────────────────────────────────────────────────────────
+  frontend:
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile
+    container_name: contextcrunch-frontend
+    ports:
+      - "3000:3000"
+    environment:
+      NEXT_PUBLIC_API_URL: http://localhost:8000
+    volumes:
+      - ./frontend:/app
+      - /app/node_modules
+      - /app/.next
+    depends_on:
+      - api
+
+volumes:
+  redis_data:
+  upload_data:
